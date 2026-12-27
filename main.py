@@ -24,6 +24,23 @@ def main() -> int:
     except OSError as exc:
         print(f"PREDICTED.json could not be copied from {bot_dir}: {exc}", file=sys.stderr)
         return 1
+    # Verify the copied file: parse it back as JSON and print a one-line
+    # startup summary, so a truncated or corrupt copy fails loudly here
+    # instead of surfacing later as a mysterious missing-entry error.
+    import json
+
+    try:
+        with dst.open(encoding="utf-8") as fh:
+            receipt = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"PREDICTED.json copy at {dst} is not valid JSON: {exc}", file=sys.stderr)
+        return 1
+    handle = receipt.get("handle", "?") if isinstance(receipt, dict) else "?"
+    bind_order_id = "?"
+    inner_receipt = receipt.get("receipt") if isinstance(receipt, dict) else None
+    if isinstance(inner_receipt, dict):
+        bind_order_id = str(inner_receipt.get("order_id", "?"))
+    print(f"startup: agent={handle} bind_order={bind_order_id} dst={dst}")
     return 0
 
 
