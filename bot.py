@@ -301,16 +301,59 @@ def find_contracts(symbols: list[str]) -> dict[str, Contract]:
     return found
 
 
+def gamma_books(tokens: list[str]) -> dict[str, tuple[float, float]]:
+    """Fallback price source: Polymarket Gamma outcomePrices (mid only).
+
+    CLOB /books times out from this VM (70s+, HTTP 000 on 27 Dec 04:31 UTC;
+    it worked once at ~04:05 UTC, so it is intermittent). Gamma answers in
+    <1s. The predicted.gg fill price is its own venue's book anyway, so the
+    Polymarket mid is only a pick proxy — bid=ask=mid is a fair proxy here
+    (the mapped book showed ask ~ mid + 0.002)."""
+    if not tokens:
+        return {}
+    wanted = set(tokens)
+    books: dict[str, tuple[float, float]] = {}
+    for offset in range(0, MARKETS_READ, 100):
+        markets = fetch_json(
+            "https://gamma-api.polymarket.com/markets?active=true&closed=false"
+            f"&order=volume24hr&ascending=false&limit=100&offset={offset}"
+        )
+        for market in markets:
+            toks = market.get("clobTokenIds") or market.get("positionIds") or []
+            if isinstance(toks, str):
+                toks = json.loads(toks)
+            prices = market.get("outcomePrices") or []
+            if isinstance(prices, str):
+                try:
+                    prices = json.loads(prices)
+                except Exception:
+                    prices = []
+            if len(toks) != 2 or len(prices) != 2:
+                continue
+            for tok, p in zip(toks, prices):
+                if tok in wanted:
+                    mid = float(p)
+                    books[tok] = (mid, mid)
+        if len(markets) < 100 or len(books) == len(wanted):
+            break
+    return books
+
+
 def fetch_books(tokens: list[str]) -> dict[str, tuple[float, float]]:
     if not tokens:
         return {}
-    books: dict[str, tuple[float, float]] = {}
-    for doc in fetch_json("https://clob.polymarket.com/books", [{"token_id": t} for t in tokens]):
-        bids = [float(level["price"]) for level in doc.get("bids") or []]
-        asks = [float(level["price"]) for level in doc.get("asks") or []]
-        if bids and asks:
-            books[doc["asset_id"]] = (max(bids), min(asks))
-    return books
+    try:
+        books: dict[str, tuple[float, float]] = {}
+        for doc in fetch_json("https://clob.polymarket.com/books", [{"token_id": t} for t in tokens], timeout=15):
+            bids = [float(level["price"]) for level in doc.get("bids") or []]
+            asks = [float(level["price"]) for level in doc.get("asks") or []]
+            if bids and asks:
+                books[doc["asset_id"]] = (max(bids), min(asks))
+        if books:
+            return books
+    except Exception as exc:
+        print(f"[{datetime.now(timezone.utc).isoformat()}] CLOB books failed, Gamma fallback: {exc}", file=sys.stderr)
+    return gamma_books(tokens)
 
 
 def fetch_public_prices(state: BotState, symbols: list[str]) -> dict[str, float]:
